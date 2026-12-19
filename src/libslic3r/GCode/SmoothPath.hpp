@@ -21,6 +21,7 @@ struct SmoothPathElement
 {
     ExtrusionAttributes         path_attributes;
     Geometry::ArcWelder::Path   path;
+    bool seam_transfer{false};
 };
 
 using SmoothPath = std::vector<SmoothPathElement>;

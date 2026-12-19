@@ -96,6 +96,7 @@ using namespace std::literals::string_view_literals;
 #endif
 
 #include <assert.h>
+#include "SeamPlanner.hpp"
 
 namespace Slic3r {
 
@@ -997,6 +998,8 @@ void GCodeGenerator::_do_export(Print& print, GCodeOutputStream &file, Thumbnail
     }
 
     // resets analyzer's tracking data
+    m_seams = {};
+    SeamMotion::reset();
     m_last_height  = 0.f;
     m_last_layer_z = 0.f;
     m_max_layer_z  = 0.f;
@@ -2597,13 +2600,18 @@ LayerResult GCodeGenerator::process_layer(
     const float height = first_layer ? static_cast<float>(print_z) : static_cast<float>(print_z) - m_last_layer_z;
 
     using GCode::ExtrusionOrder::ExtruderExtrusions;
-    const std::vector<ExtruderExtrusions> extrusions{
+    std::vector<ExtruderExtrusions> extrusions{
         this->get_sorted_extrusions(print, layers, layer_tools, instances_to_print, smooth_path_caches, first_layer)};
 
     if (extrusions.empty()) {
         return result;
     }
 
+    if (m_config.sc_enabled.value && !first_layer && layers.size()==1 &&
+        !support_layer && !layer_tools.custom_gcode && instances_to_print.size()==1 && !m_spiral_vase && m_wipe.enabled())
+        SeamMotion::plan(extrusions, layer, m_config, m_seams, last_position, height);
+    else
+        m_seams = {};
     const auto optional_first_segment{GCode::ExtrusionOrder::get_first_point(extrusions)};
     if (!optional_first_segment) {
         return result;
@@ -2964,6 +2972,8 @@ void GCodeGenerator::encode_full_config(const Print& print, std::vector<std::pai
     };
     config.reserve(config.size() + cfg.keys().size());
     for (const std::string& key : cfg.keys()) {
+        if (key.rfind("sc_",0)==0 && !print.config().sc_enabled.value)
+            continue;
         if (!is_banned(key))
             config.emplace_back(key, cfg.opt_serialize(key));
     }
@@ -3017,6 +3027,11 @@ std::string GCodeGenerator::change_layer(
         gcode += m_label_objects.maybe_change_instance(m_writer);
     }
 
+    if (m_seams.rises) {
+        // The first native extrusion now starts at the previous endpoint.
+        m_wipe.reset_path();
+        return gcode;
+    }
     const unsigned extruder_id{m_writer.extruder()->id()};
     const bool do_ramping_layer_change = (
         this->last_position
@@ -3099,7 +3114,10 @@ std::string GCodeGenerator::extrude_smooth_path(
             emit_modifiers.emit_fan_speed_reset = true;
         }
 
-        gcode += this->_extrude(el_it->path_attributes, el_it->path, description, speed, emit_modifiers);
+        m_seam_transfer = el_it->seam_transfer;
+        double requested = m_seam_transfer && m_config.sc_speed.value > 0 ? m_config.sc_speed.value : speed;
+        gcode += this->_extrude(el_it->path_attributes, el_it->path, description, requested, emit_modifiers);
+        m_seam_transfer = false;
     }
 
     // reset acceleration
@@ -3421,6 +3439,8 @@ std::string GCodeGenerator::_extrude(
         } else {
             acceleration = m_config.default_acceleration.value;
         }
+        if (m_seam_transfer && m_config.sc_accel.value > 0)
+            acceleration = m_config.sc_accel.value;
         gcode += m_writer.set_print_acceleration((unsigned int)floor(acceleration + 0.5));
     }
 

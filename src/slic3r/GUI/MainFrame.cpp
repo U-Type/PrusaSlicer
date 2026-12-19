@@ -10,6 +10,11 @@
 ///|/ PrusaSlicer is released under the terms of the AGPLv3 or higher
 ///|/
 #include "MainFrame.hpp"
+#include "PrusaModVersion.hpp"
+#include "libslic3r/SeamMotion.hpp"
+#include <array>
+#include <wx/spinctrl.h>
+#include <wx/dcclient.h>
 
 #include <wx/panel.h>
 #include <wx/notebook.h>
@@ -182,6 +187,51 @@ public:
                                "Other infill patterns, skirt and brim are unaffected.");
         content->Add(m_clockwise, 0, wxALL, 12);
         add_text("Default off. Affects this Print Settings preset and can be overridden per object.");
+        add_text("Continuous seams  /  experimental", true);
+        m_controls=new wxPanel(scrolled);
+        auto* box=new wxBoxSizer(wxVERTICAL);
+        m_controls->SetSizer(box);
+        content->Add(m_controls,0,wxEXPAND|wxALL,12);
+        auto bind_change=[this](wxCommandEvent&){save_seams();};
+        auto check=[&](const char* text){
+            auto* c=new wxCheckBox(m_controls,wxID_ANY,text);
+            box->Add(c,0,wxALL,3);c->Bind(wxEVT_CHECKBOX,bind_change);return c;
+        };
+        m_enabled=check("Enable continuous seams");
+        m_mode=new wxChoice(m_controls,wxID_ANY);
+        m_mode->Append("A   Localized seam smoothing");
+        m_mode->Append("B   Continuous multi-perimeter spiral");
+        box->Add(m_mode,0,wxALL,3);m_mode->Bind(wxEVT_CHOICE,bind_change);
+        m_explain=new wxStaticText(m_controls,wxID_ANY,"",wxDefaultPosition,wxSize(680,55));
+        box->Add(m_explain,0,wxALL,3);
+        m_alternate=check("Alternate radial order each layer");
+        m_layers=check("Join eligible layer changes in XYZ");
+        m_floor=check("Use a floor instead of blending");
+        auto number=[&](const char* label,double hi,double step){
+            auto* row=new wxBoxSizer(wxHORIZONTAL);
+            row->Add(new wxStaticText(m_controls,wxID_ANY,label,wxDefaultPosition,wxSize(330,-1)),0,wxALIGN_CENTER_VERTICAL);
+            auto* c=new wxSpinCtrlDouble(m_controls,wxID_ANY);
+            c->SetRange(0,hi);c->SetDigits(2);c->SetIncrement(step);
+            row->Add(c);box->Add(row,0,wxALL,3);
+            c->Bind(wxEVT_SPINCTRLDOUBLE,[this](wxSpinDoubleEvent&){save_seams();});
+            c->Bind(wxEVT_KILL_FOCUS,[this](wxFocusEvent& e){e.Skip();save_seams();});
+            return c;
+        };
+        m_percent=number("Continuity (%)",100,5);
+        m_span=number("XY blend span (mm)",10,0.1);
+        m_limit=number("Maximum 3D transition (mm)",10,0.1);
+        m_accel=number("Seam acceleration (mm/s^2, 0 inherits)",20000,100);
+        m_speed=number("Seam speed (mm/s, 0 inherits)",200,1);
+
+        box->Add(new wxStaticText(m_controls,wxID_ANY,"Both original and blended paths must fit the limit. Split walls always use stock travel."),0,wxALL,4);
+        m_graph=new wxPanel(m_controls,wxID_ANY,wxDefaultPosition,wxSize(680,230));
+        m_graph->Bind(wxEVT_PAINT,[this](wxPaintEvent&){draw_seams();});
+        box->Add(m_graph,0,wxALL,4);
+        m_index=new wxSpinCtrl(m_controls,wxID_ANY);
+        m_index->SetRange(0,4096);
+        m_index->Bind(wxEVT_SPINCTRL,[this](wxSpinEvent&){m_graph->Refresh();});
+        box->Add(new wxStaticText(m_controls,wxID_ANY,"Transition number from last slice (0 for simulation)"));
+        box->Add(m_index);
         add_text("Additional enhancements", true);
         add_text(wxString::FromUTF8(
                  u8"\u2022 Painted seam placement favors the center of the painted stripe.\n"
@@ -238,6 +288,20 @@ public:
         bool fff = wxGetApp().preset_bundle->printers.get_edited_preset().printer_technology() == ptFFF;
         m_seam->Enable(fff);
         m_clockwise->Enable(fff);
+        m_controls->Enable(fff && config.has("sc_enabled"));
+        if(fff && config.has("sc_enabled")){
+            m_enabled->SetValue(config.option<ConfigOptionBool>("sc_enabled")->value);
+            m_mode->SetSelection(config.option<ConfigOptionInt>("sc_mode")->value);
+            m_alternate->SetValue(config.option<ConfigOptionBool>("sc_alternate")->value);
+            m_layers->SetValue(config.option<ConfigOptionBool>("sc_layers")->value);
+            m_floor->SetValue(config.option<ConfigOptionBool>("sc_floor")->value);
+            m_percent->SetValue(config.option<ConfigOptionFloat>("sc_percent")->value);
+            m_span->SetValue(config.option<ConfigOptionFloat>("sc_span")->value);
+            m_limit->SetValue(config.option<ConfigOptionFloat>("sc_limit")->value);
+            m_accel->SetValue(config.option<ConfigOptionFloat>("sc_accel")->value);
+            m_speed->SetValue(config.option<ConfigOptionFloat>("sc_speed")->value);
+            update_seams();
+        }
         m_preset_name->SetLabel(fff ?
             wxString("Active print preset: ") + from_u8(wxGetApp().preset_bundle->prints.get_selected_preset().name) :
             wxString("These controls apply to FFF print settings."));
@@ -245,6 +309,105 @@ public:
     }
 
 private:
+    wxPanel *m_controls,*m_graph;
+    wxStaticText* m_explain;
+    wxSpinCtrl* m_index;
+    wxCheckBox* m_enabled;
+    wxChoice* m_mode;
+    wxCheckBox* m_alternate;
+    wxCheckBox* m_layers;
+    wxCheckBox* m_floor;
+    wxSpinCtrlDouble* m_percent;
+    wxSpinCtrlDouble* m_span;
+    wxSpinCtrlDouble* m_limit;
+    wxSpinCtrlDouble* m_accel;
+    wxSpinCtrlDouble* m_speed;
+
+    void update_seams(){
+        bool active=m_enabled->GetValue(), spiral=m_mode->GetSelection()==1;
+        for(wxWindow *child:m_controls->GetChildren())if(child!=m_enabled)child->Enable(active);
+        m_alternate->Enable(active && !spiral);
+        m_explain->SetLabel(spiral ?
+            "Wind through concentric loops using curved radial transitions. Reverse radial order\nnext layer while keeping the same direction around the ring. XYZ joins are optional." :
+            "Round only the short transfer at each seam. Keep existing loop order or alternate\ninside-out and outside-in on successive layers. Other perimeter segments stay intact.");
+        m_graph->Refresh();
+    }
+    void save_seams(){
+        if(m_refreshing || !m_controls->IsEnabled())return;
+        auto* tab=wxGetApp().get_tab(Preset::TYPE_PRINT);
+        if(!tab || !tab->get_config())return;
+        DynamicPrintConfig updated(*tab->get_config());
+        updated.set_key_value("sc_enabled",new ConfigOptionBool(m_enabled->GetValue()));
+        updated.set_key_value("sc_mode",new ConfigOptionInt(m_mode->GetSelection()));
+        updated.set_key_value("sc_alternate",new ConfigOptionBool(m_alternate->GetValue()));
+        updated.set_key_value("sc_layers",new ConfigOptionBool(m_layers->GetValue()));
+        updated.set_key_value("sc_floor",new ConfigOptionBool(m_floor->GetValue()));
+        updated.set_key_value("sc_percent",new ConfigOptionFloat(m_percent->GetValue()));
+        updated.set_key_value("sc_span",new ConfigOptionFloat(m_span->GetValue()));
+        updated.set_key_value("sc_limit",new ConfigOptionFloat(m_limit->GetValue()));
+        updated.set_key_value("sc_accel",new ConfigOptionFloat(m_accel->GetValue()));
+        updated.set_key_value("sc_speed",new ConfigOptionFloat(m_speed->GetValue()));
+        m_index->SetValue(0);
+        update_seams();
+        tab->load_config(updated);
+    }
+    void draw_seams(){
+        using namespace SeamMotion;
+        wxPaintDC dc(m_graph);
+        dc.SetBackground(wxBrush(wxColour(248,249,252)));dc.Clear();
+        dc.SetTextForeground(wxColour(33,52,70));
+        Trace t;
+        int idx=m_index->GetValue(),count;
+        {
+            std::lock_guard<std::mutex> lock(trace_mutex);
+            count=int(traces.size());
+            if(idx>0 && idx<=count)t=traces[idx-1];
+        }
+        bool actual=!t.points.empty();
+        if(!actual){
+            t.original=.527;
+            double span=m_span->GetValue();
+            connect(t,{-span/2,54},{span/2,54.52},{1,0},{1,0},{0,0},0,
+                m_limit->GetValue(),m_percent->GetValue()/100,m_floor->GetValue(),
+                m_mode->GetSelection()==1,span>0?.45:0.,[](XY,XY){return true;});
+        }
+        dc.DrawText(actual?wxString::Format("Last slice   |   Layer %d   |   %d of %d joins",t.layer,idx,count):
+            wxString::Format("Simulation   |   0.527 mm example   |   %d joins in last slice",count),12,6);
+        if(!m_enabled->GetValue() || t.points.empty()){
+            dc.DrawText("Original path applies or no eligible transition.",12,55);return;
+        }
+        dc.DrawText("Target feed (% of normal)                         Top view",12,34);
+        dc.SetPen(wxPen(wxColour(148,156,166),2,wxPENSTYLE_SHORT_DASH));
+        dc.DrawLines(5,std::array<wxPoint,5>{{{54,74},{104,74},{104,172},{298,172},{298,74}}}.data());
+        dc.DrawText("100",14,65);dc.DrawText("0",26,162);
+        dc.SetPen(wxPen(wxColour(0,134,110),3));
+        XY origin=(t.points.front().p+t.points.back().p)*.5;
+        double scale=105/std::max(.01,t.length);
+        int x=54,y=74;
+        for(size_t j=1;j<t.points.size();++j){
+            const auto &a=t.points[j-1],&b=t.points[j];
+            int nx=int(104+194*(j-.5)/(t.points.size()-1)),ny=int(172-98*b.feed);
+            dc.DrawLine(x,y,nx,ny);x=nx;y=ny;
+            auto map_point=[&](XY p){return wxPoint(int(530+(p.x-origin.x)*scale),int(125-(p.y-origin.y)*scale));};
+            dc.DrawLine(map_point(a.p),map_point(b.p));
+        }
+        dc.DrawLine(x,y,348,74);
+        dc.DrawText(wxString::Format("3D %.3f mm   |   Green target by segment, dashed dry travel",t.length),12,186);
+        if(!actual){
+            auto* tab=wxGetApp().get_tab(Preset::TYPE_PRINT);
+            if(!tab || !tab->get_config())return;
+            auto& cfg=*tab->get_config();
+            double v=m_speed->GetValue(),acc=m_accel->GetValue();
+            if(v<=0 && cfg.has("perimeter_speed"))v=cfg.opt_float("perimeter_speed");
+            if(acc<=0 && cfg.has("perimeter_acceleration"))acc=cfg.opt_float("perimeter_acceleration");
+            if(acc<=0 && cfg.has("default_acceleration"))acc=cfg.opt_float("default_acceleration");
+            if(v>0 && acc>0){
+                double peak=std::min(v,std::sqrt(acc*t.length));
+                dc.DrawText(wxString::Format("Rest-to-rest estimate %.1f ms at %.1f mm/s and %.0f mm/s^2",
+                    1000*(t.length/peak+peak/acc),v,acc),12,207);
+            }
+        }
+    }
     wxChoice* m_seam{nullptr};
     wxCheckBox* m_clockwise{nullptr};
     wxStaticText* m_preset_name{nullptr};
@@ -711,6 +874,10 @@ void MainFrame::update_title()
     	}
     }
 
+    // Keep the upstream version and any meaningful build metadata intact.
+    if (build_id.size() >= 8 && build_id.compare(build_id.size() - 8, 8, "+UNKNOWN") == 0)
+        build_id.erase(build_id.size() - 8);
+    build_id += " | Mod " PRUSA_MOD_VERSION;
     title += wxString(build_id);
     if (wxGetApp().is_editor())
         title += (" " + _L("based on Slic3r"));

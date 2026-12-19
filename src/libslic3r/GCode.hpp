@@ -16,6 +16,7 @@
 #define slic3r_GCode_hpp_
 
 #include "libslic3r/GCode/ExtrusionOrder.hpp"
+#include "SeamMotion.hpp"
 #include "libslic3r/GCode/ExtrusionProcessor.hpp"
 #include "JumpPointSearch.hpp"
 #include "libslic3r.h"
@@ -105,6 +106,8 @@ struct PrintObjectInstance
 } // namespace GCode
 
 class GCodeGenerator {
+    SeamMotion::History m_seams;
+    bool m_seam_transfer{false};
 
 public:
     GCodeGenerator(const Print* print = nullptr); // The default value is only used in unit tests.

@@ -1866,6 +1866,76 @@ void PrintConfigDef::init_fff_params()
     def->mode = comExpert;
     def->set_default_value(new ConfigOptionFloat(0));
 
+    def = this->add("sc_enabled", coBool);
+    def->label = L("Enable continuous seams");
+    def->mode = comExpert;
+    def->min = 0;
+    def->max = 1;
+    def->set_default_value(new ConfigOptionBool(0));
+
+    def = this->add("sc_mode", coInt);
+    def->label = L("Seam path mode");
+    def->mode = comExpert;
+    def->min = 0;
+    def->max = 1;
+    def->set_default_value(new ConfigOptionInt(0));
+
+    def = this->add("sc_alternate", coBool);
+    def->label = L("Alternate radial order each layer");
+    def->mode = comExpert;
+    def->min = 0;
+    def->max = 1;
+    def->set_default_value(new ConfigOptionBool(0));
+
+    def = this->add("sc_layers", coBool);
+    def->label = L("Join eligible layer changes in XYZ");
+    def->mode = comExpert;
+    def->min = 0;
+    def->max = 1;
+    def->set_default_value(new ConfigOptionBool(1));
+
+    def = this->add("sc_floor", coBool);
+    def->label = L("Use a floor instead of blending");
+    def->mode = comExpert;
+    def->min = 0;
+    def->max = 1;
+    def->set_default_value(new ConfigOptionBool(0));
+
+    def = this->add("sc_percent", coFloat);
+    def->label = L("Continuity (%)");
+    def->mode = comExpert;
+    def->min = 0;
+    def->max = 100;
+    def->set_default_value(new ConfigOptionFloat(50));
+
+    def = this->add("sc_span", coFloat);
+    def->label = L("XY blend span (mm)");
+    def->mode = comExpert;
+    def->min = 0;
+    def->max = 10;
+    def->set_default_value(new ConfigOptionFloat(1));
+
+    def = this->add("sc_limit", coFloat);
+    def->label = L("Maximum 3D transition (mm)");
+    def->mode = comExpert;
+    def->min = 0;
+    def->max = 10;
+    def->set_default_value(new ConfigOptionFloat(1.5));
+
+    def = this->add("sc_accel", coFloat);
+    def->label = L("Seam acceleration (mm/s^2, 0 inherits)");
+    def->mode = comExpert;
+    def->min = 0;
+    def->max = 20000;
+    def->set_default_value(new ConfigOptionFloat(2500));
+
+    def = this->add("sc_speed", coFloat);
+    def->label = L("Seam speed (mm/s, 0 inherits)");
+    def->mode = comExpert;
+    def->min = 0;
+    def->max = 200;
+    def->set_default_value(new ConfigOptionFloat(0));
+
     def = this->add("travel_short_distance_acceleration", coFloat);
     def->label = L("Travel short distance acceleration");
     def->tooltip = L("Acceleration used for short travel moves. Short travel distance is determined by the retract_before_travel setting.");
