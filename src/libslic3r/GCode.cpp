@@ -2608,7 +2608,7 @@ LayerResult GCodeGenerator::process_layer(
     }
 
     if (m_config.sc_enabled.value && !first_layer && layers.size()==1 &&
-        !support_layer && !layer_tools.custom_gcode && instances_to_print.size()==1 && !m_spiral_vase && m_wipe.enabled())
+        !support_layer && !layer_tools.custom_gcode && instances_to_print.size()==1 && !m_spiral_vase)
         SeamMotion::plan(extrusions, layer, m_config, m_seams, last_position, height);
     else
         m_seams = {};
@@ -3115,6 +3115,9 @@ std::string GCodeGenerator::extrude_smooth_path(
         }
 
         m_seam_transfer = el_it->seam_transfer;
+        if (m_seam_transfer)
+            gcode += el_it->path.front().height_fraction < 1.f ?
+                ";MOD_SEAM:XYZ\n" : ";MOD_SEAM:XY\n";
         double requested = m_seam_transfer && m_config.sc_speed.value > 0 ? m_config.sc_speed.value : speed;
         gcode += this->_extrude(el_it->path_attributes, el_it->path, description, requested, emit_modifiers);
         m_seam_transfer = false;
@@ -3200,6 +3203,8 @@ std::string GCodeGenerator::extrude_perimeters(
 
         if (
             !m_wipe.enabled()
+            // A planned ring must end exactly at the next connector's start.
+            && m_seams.layer != m_layer
             && perimeter.extrusion_entity->role().is_external_perimeter()
             && m_layer != nullptr
             && m_config.perimeters.value > 1

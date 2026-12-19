@@ -43,7 +43,7 @@ inline bool plan(std::vector<Batch>& batches,const Layer& layer,const FullPrintC
        !layer.lower_layer || layer.lower_layer->lslices.size()!=1 ||
        layer.lower_layer->lslices.front().holes.size()!=1 ||
        cfg.spiral_vase.value || cfg.travel_ramping_lift.get_at(0) ||
-       cfg.default_acceleration.value<=0 || !cfg.wipe.get_at(0))return false;
+       cfg.default_acceleration.value<=0)return false;
     auto &batch=batches.front();
     if(!batch.skirt.empty() || !batch.brim.empty() || batch.wipe_tower_start ||
        !batch.overriden_extrusions.empty() || batch.normal_extrusions.size()!=1)return false;
@@ -80,7 +80,7 @@ inline bool plan(std::vector<Batch>& batches,const Layer& layer,const FullPrintC
         });
     }
     const double limit=std::min(cfg.sc_limit.value,double(cfg.retract_before_travel.get_at(0)));
-    const double trim=cfg.sc_span.value*.5;
+
     std::vector<Trace> pending;
     auto join=[&](SmoothPath* from,SmoothPath& to){
         const double dz=from?0.:height;
@@ -89,6 +89,7 @@ inline bool plan(std::vector<Batch>& batches,const Layer& layer,const FullPrintC
         t.original=len(b-a)+dz;
         t.layer=int(layer.id())+1;
         if(t.original>=cfg.retract_before_travel.get_at(0) || t.original>limit)return false;
+        const double trim=.5*fit_span(cfg.sc_span.value,t.original,limit);
         if(from && trim>0){
             GCode::clip_end(*from,scaled<double>(trim),scaled<double>(.002));
             GCode::reverse(to);

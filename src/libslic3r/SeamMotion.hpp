@@ -12,6 +12,10 @@ inline XY operator-(XY a,XY b){return {a.x-b.x,a.y-b.y};}
 inline XY operator*(XY a,double k){return {a.x*k,a.y*k};}
 inline double len(XY a){return std::hypot(a.x,a.y);}
 inline double dot(XY a,XY b){return a.x*b.x+a.y*b.y;}
+// Leave room for the original gap, then check every generated chord separately.
+inline double fit_span(double requested,double original,double limit){
+    return std::min(requested,std::max(0.,limit-original-.005));
+}
 inline double ease(double t){return t*t*(3-2*t);}
 struct History {
     const Layer* layer=nullptr;

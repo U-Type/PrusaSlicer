@@ -210,7 +210,9 @@ public:
         auto number=[&](const char* label,double hi,double step){
             auto* row=new wxBoxSizer(wxHORIZONTAL);
             row->Add(new wxStaticText(m_controls,wxID_ANY,label,wxDefaultPosition,wxSize(330,-1)),0,wxALIGN_CENTER_VERTICAL);
-            auto* c=new wxSpinCtrlDouble(m_controls,wxID_ANY);
+            auto* c=new wxSpinCtrlDouble(m_controls,wxID_ANY,wxEmptyString,wxDefaultPosition,
+                wxDefaultSize,wxSP_ARROW_KEYS | wxTE_PROCESS_ENTER);
+            c->Bind(wxEVT_TEXT_ENTER,[this](wxCommandEvent&){save_seams();});
             c->SetRange(0,hi);c->SetDigits(2);c->SetIncrement(step);
             row->Add(c);box->Add(row,0,wxALL,3);
             c->Bind(wxEVT_SPINCTRLDOUBLE,[this](wxSpinDoubleEvent&){save_seams();});
@@ -223,7 +225,14 @@ public:
         m_accel=number("Seam acceleration (mm/s^2, 0 inherits)",20000,100);
         m_speed=number("Seam speed (mm/s, 0 inherits)",200,1);
 
-        box->Add(new wxStaticText(m_controls,wxID_ANY,"Both original and blended paths must fit the limit. Split walls always use stock travel."),0,wxALL,4);
+        box->Add(new wxStaticText(m_controls,wxID_ANY,"Blend span shortens to fit the 3D limit. Split walls keep normal travel."),0,wxALL,4);
+        auto* apply_seams=new wxButton(scrolled,wxID_ANY,"Apply settings and re-slice");
+        content->Add(apply_seams,0,wxLEFT|wxBOTTOM,12);
+        apply_seams->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){
+            if(!m_controls->IsEnabled())return;
+            save_seams();
+            if(auto* plater=wxGetApp().plater())plater->reslice();
+        });
         m_graph=new wxPanel(m_controls,wxID_ANY,wxDefaultPosition,wxSize(680,230));
         m_graph->Bind(wxEVT_PAINT,[this](wxPaintEvent&){draw_seams();});
         box->Add(m_graph,0,wxALL,4);
@@ -347,9 +356,12 @@ private:
         updated.set_key_value("sc_limit",new ConfigOptionFloat(m_limit->GetValue()));
         updated.set_key_value("sc_accel",new ConfigOptionFloat(m_accel->GetValue()));
         updated.set_key_value("sc_speed",new ConfigOptionFloat(m_speed->GetValue()));
+        if(tab->get_config()->diff(updated).empty())return;
         m_index->SetValue(0);
         update_seams();
         tab->load_config(updated);
+        if(auto* plater=wxGetApp().plater())
+            plater->schedule_background_process();
     }
     void draw_seams(){
         using namespace SeamMotion;
@@ -366,8 +378,8 @@ private:
         bool actual=!t.points.empty();
         if(!actual){
             t.original=.527;
-            double span=m_span->GetValue();
-            connect(t,{-span/2,54},{span/2,54.52},{1,0},{1,0},{0,0},0,
+            double span=fit_span(m_span->GetValue(),t.original,m_limit->GetValue());
+            connect(t,{-.086-span/2,54},{span/2,54.52},{1,0},{1,0},{0,0},0,
                 m_limit->GetValue(),m_percent->GetValue()/100,m_floor->GetValue(),
                 m_mode->GetSelection()==1,span>0?.45:0.,[](XY,XY){return true;});
         }
