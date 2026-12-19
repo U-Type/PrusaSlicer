@@ -22,11 +22,12 @@ struct History {
     XY end{},dir{};
     size_t count=0;
     bool rises=false;
+    const char* skipped=nullptr;
 };
 struct Sample { XY p; double z,feed; };
 struct Trace {
     int layer=0;
-    double length=0, original=0;
+    double length=0, original=0, width=0, allowance=0;
     std::vector<Sample> points;
 };
 inline std::mutex trace_mutex;

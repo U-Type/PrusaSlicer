@@ -1915,6 +1915,14 @@ void PrintConfigDef::init_fff_params()
     def->max = 10;
     def->set_default_value(new ConfigOptionFloat(1));
 
+    def = this->add("sc_support_offset", coFloatOrPercent);
+    def->label = L("Maximum unsupported seam offset");
+    def->tooltip = L("Allow the seam centerline beyond the previous layer by this many mm or a percentage of the local extrusion width. Zero requires full centerline support.");
+    def->sidetext = L("mm or %");
+    def->min = 0;
+    def->mode = comExpert;
+    def->set_default_value(new ConfigOptionFloatOrPercent(25., true));
+
     def = this->add("sc_limit", coFloat);
     def->label = L("Maximum 3D transition (mm)");
     def->mode = comExpert;

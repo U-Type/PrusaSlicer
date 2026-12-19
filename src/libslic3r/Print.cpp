@@ -188,6 +188,7 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
     "sc_percent",
     "sc_span",
     "sc_limit",
+    "sc_support_offset",
     "sc_accel",
     "sc_speed",
 

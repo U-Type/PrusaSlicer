@@ -2608,9 +2608,16 @@ LayerResult GCodeGenerator::process_layer(
     }
 
     if (m_config.sc_enabled.value && !first_layer && layers.size()==1 &&
-        !support_layer && !layer_tools.custom_gcode && instances_to_print.size()==1 && !m_spiral_vase)
-        SeamMotion::plan(extrusions, layer, m_config, m_seams, last_position, height);
-    else
+        !support_layer && !layer_tools.custom_gcode && instances_to_print.size()==1 && !m_spiral_vase) {
+        // last_position uses the current origin, which is usually reset to
+        // the bed after a layer. Seam history uses object-local coordinates.
+        const auto& instance=instances_to_print.front();
+        const Point& shift=instance.print_object.instances()[instance.instance_id].shift;
+        auto local_last=last_position;
+        if(local_last)
+            *local_last += Point::new_scale(m_origin - unscale(shift));
+        SeamMotion::plan(extrusions, layer, m_config, m_seams, local_last, height);
+    } else
         m_seams = {};
     const auto optional_first_segment{GCode::ExtrusionOrder::get_first_point(extrusions)};
     if (!optional_first_segment) {
@@ -2633,6 +2640,12 @@ LayerResult GCodeGenerator::process_layer(
     // export layer height
     gcode += std::string(";") + GCodeProcessor::reserved_tag(GCodeProcessor::ETags::Height)
         + float_to_string_decimal_point(height) + "\n";
+
+    if (m_seams.skipped) {
+        gcode += m_seams.layer ? ";MOD_SEAM_SKIP:XYZ " : ";MOD_SEAM_SKIP:XY ";
+        gcode += m_seams.skipped;
+        gcode += "\n";
+    }
 
     // update caches
     const coordf_t previous_layer_z{m_last_layer_z};

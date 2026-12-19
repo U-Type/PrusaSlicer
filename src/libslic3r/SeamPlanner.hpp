@@ -82,13 +82,16 @@ inline bool plan(std::vector<Batch>& batches,const Layer& layer,const FullPrintC
     const double limit=std::min(cfg.sc_limit.value,double(cfg.retract_before_travel.get_at(0)));
 
     std::vector<Trace> pending;
+    const char* reason="connector geometry";
     auto join=[&](SmoothPath* from,SmoothPath& to){
+        reason="distance or retraction threshold";
         const double dz=from?0.:height;
         XY a=from?finish(*from):old.end,b=start(to);
         Trace t;
         t.original=len(b-a)+dz;
         t.layer=int(layer.id())+1;
         if(t.original>=cfg.retract_before_travel.get_at(0) || t.original>limit)return false;
+        reason="curve or direction";
         const double trim=.5*fit_span(cfg.sc_span.value,t.original,limit);
         if(from && trim>0){
             GCode::clip_end(*from,scaled<double>(trim),scaled<double>(.002));
@@ -109,11 +112,27 @@ inline bool plan(std::vector<Batch>& batches,const Layer& layer,const FullPrintC
         }
         XY d=from?tangent(*from,false):old.dir,e=tangent(to,true);
         if(dot(d,e)<.85 || dot(b-a,d)<-.03)return false;
+        // The connector inherits its flow from the first outgoing path.
+        // Offset only the lower support mask, never the printable wall.
+        t.width=to.front().path_attributes.width;
+        t.allowance=cfg.sc_support_offset.get_abs_value(t.width);
+        if(!(t.width>0 && t.allowance>=0 && t.allowance<=10.))return false;
+        ExPolygons expanded;
         auto safe=[&](XY p,XY q){
             Line l(pt(p),pt(q));
-            return wall.contains(l) && below.contains(l);
+            if(!wall.contains(l)){reason="current wall boundary";return false;}
+            if(below.contains(l))return true;
+            reason="previous layer support";
+            if(t.allowance<=0)return false;
+            // Do not bridge a notch between two supported endpoints.
+            if(below.contains(pt(p)) && below.contains(pt(q)))return false;
+            if(expanded.empty())
+                expanded=offset_ex(below,scaled<float>(t.allowance),ClipperLib::jtRound);
+            return expanded.size()==1 && expanded.front().holes.size()==1 &&
+                   expanded.front().contains(l);
         };
         const double shoulder=trim>0 && (from || spiral)?.45:0.;
+        reason="connector geometry or total length";
         if(!connect(t,a,b,d,e,center,dz,limit,cfg.sc_percent.value*.01,
                     cfg.sc_floor.value,spiral && (trim>0 || !from),shoulder,safe))return false;
         auto bridge=to.front();
@@ -137,15 +156,30 @@ inline bool plan(std::vector<Batch>& batches,const Layer& layer,const FullPrintC
     };
     // Transactional rollback if any connection within the group fails.
     for(size_t i=1;i<rings.size();++i){
-        if(!join(&rings[i-1].smooth_path,rings[i].smooth_path))return false;
+        if(!join(&rings[i-1].smooth_path,rings[i].smooth_path)){
+            history.skipped=reason;
+            return false;
+        }
     }
-    if(cfg.sc_layers.value && old.layer==layer.lower_layer && last && old.count==rings.size() &&
-       len(xy(*last)-old.end)<.001 && !cfg.retract_layer_change.get_at(0) &&
-       plain(cfg.before_layer_gcode.value) && plain(cfg.layer_gcode.value) &&
-       height>.001 && std::abs(height-rings.front().smooth_path.front().path_attributes.height)<.001){
-        auto next=rings.front().smooth_path;
-        history.rises=join(nullptr,next);
-        if(history.rises)rings.front().smooth_path.swap(next);
+    if(cfg.sc_layers.value){
+        if(old.layer!=layer.lower_layer || !old.layer)
+            history.skipped="no eligible preceding layer";
+        else if(!last || len(xy(*last)-old.end)>=.001)
+            history.skipped="previous endpoint mismatch";
+        else if(old.count!=rings.size())
+            history.skipped="perimeter count changed";
+        else if(cfg.retract_layer_change.get_at(0))
+            history.skipped="layer retraction enabled";
+        else if(!plain(cfg.before_layer_gcode.value) || !plain(cfg.layer_gcode.value))
+            history.skipped="custom layer script";
+        else if(!(height>.001 && std::abs(height-rings.front().smooth_path.front().path_attributes.height)<.001))
+            history.skipped="layer height mismatch";
+        else {
+            auto next=rings.front().smooth_path;
+            history.rises=join(nullptr,next);
+            if(history.rises)rings.front().smooth_path.swap(next);
+            else history.skipped=reason;
+        }
     }
     history.layer=&layer;history.count=rings.size();
     history.end=finish(rings.back().smooth_path);

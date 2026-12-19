@@ -14,6 +14,8 @@
 #include "libslic3r/SeamMotion.hpp"
 #include <array>
 #include <wx/spinctrl.h>
+#include <wx/textctrl.h>
+#include <cmath>
 #include <wx/dcclient.h>
 
 #include <wx/panel.h>
@@ -222,6 +224,20 @@ public:
         m_percent=number("Continuity (%)",100,5);
         m_span=number("XY blend span (mm)",10,0.1);
         m_limit=number("Maximum 3D transition (mm)",10,0.1);
+        auto* support_row=new wxBoxSizer(wxHORIZONTAL);
+        support_row->Add(new wxStaticText(m_controls,wxID_ANY,"Maximum unsupported seam offset",
+            wxDefaultPosition,wxSize(330,-1)),0,wxALIGN_CENTER_VERTICAL);
+        m_offset=new wxTextCtrl(m_controls,wxID_ANY,"25%",wxDefaultPosition,wxSize(100,-1),wxTE_PROCESS_ENTER);
+        m_offset->SetToolTip("Enter 25% of local extrusion width or 0.15 for millimetres. "
+            "0 requires full previous-layer support. Current-layer walls and voids remain protected.");
+        support_row->Add(m_offset);
+        support_row->Add(new wxStaticText(m_controls,wxID_ANY,"mm or %"),0,wxALIGN_CENTER_VERTICAL|wxLEFT,8);
+        box->Add(support_row,0,wxALL,3);
+        m_hint=new wxStaticText(m_controls,wxID_ANY,"",wxDefaultPosition,wxSize(675,-1));
+        box->Add(m_hint,0,wxALL,3);
+        m_offset->Bind(wxEVT_TEXT,[this](wxCommandEvent&){if(!m_refreshing)offset_hint();});
+        m_offset->Bind(wxEVT_TEXT_ENTER,[this](wxCommandEvent&){save_seams();});
+        m_offset->Bind(wxEVT_KILL_FOCUS,[this](wxFocusEvent& e){e.Skip();save_seams();});
         m_accel=number("Seam acceleration (mm/s^2, 0 inherits)",20000,100);
         m_speed=number("Seam speed (mm/s, 0 inherits)",200,1);
 
@@ -231,6 +247,8 @@ public:
         apply_seams->Bind(wxEVT_BUTTON,[this](wxCommandEvent&){
             if(!m_controls->IsEnabled())return;
             save_seams();
+            double value; bool percent;
+            if(!read_offset(value,percent)){m_offset->SetFocus();return;}
             if(auto* plater=wxGetApp().plater())plater->reslice();
         });
         m_graph=new wxPanel(m_controls,wxID_ANY,wxDefaultPosition,wxSize(680,230));
@@ -306,6 +324,9 @@ public:
             m_floor->SetValue(config.option<ConfigOptionBool>("sc_floor")->value);
             m_percent->SetValue(config.option<ConfigOptionFloat>("sc_percent")->value);
             m_span->SetValue(config.option<ConfigOptionFloat>("sc_span")->value);
+            if(auto* opt=config.option<ConfigOptionFloatOrPercent>("sc_support_offset"))
+                m_offset->ChangeValue(wxString::Format("%.9g",opt->value)+(opt->percent?"%":""));
+            offset_hint();
             m_limit->SetValue(config.option<ConfigOptionFloat>("sc_limit")->value);
             m_accel->SetValue(config.option<ConfigOptionFloat>("sc_accel")->value);
             m_speed->SetValue(config.option<ConfigOptionFloat>("sc_speed")->value);
@@ -329,6 +350,45 @@ private:
     wxSpinCtrlDouble* m_percent;
     wxSpinCtrlDouble* m_span;
     wxSpinCtrlDouble* m_limit;
+    wxTextCtrl* m_offset;
+    wxStaticText* m_hint;
+    bool read_offset(double& value,bool& percent) const {
+        wxString text=m_offset->GetValue();
+        text.Trim().Trim(false);
+        percent=text.EndsWith("%");
+        if(percent)text.RemoveLast();
+        text.Trim();
+        text.Replace(",",".");
+        return text.ToCDouble(&value) && std::isfinite(value) && value>=0 &&
+               value<=(percent?100.:10.);
+    }
+    void offset_hint(){
+        double value; bool percent;
+        if(!read_offset(value,percent)){
+            m_hint->SetLabel("Enter 0 to 10 mm as a number, or 0% to 100%. Edit not applied.");
+            return;
+        }
+        double width=.58;
+        const char* source="example";
+        auto* tab=wxGetApp().get_tab(Preset::TYPE_PRINT);
+        if(tab && tab->get_config()){
+            auto* cfg=tab->get_config();
+            for(auto key:{"perimeter_extrusion_width","extrusion_width"}){
+                auto* w=cfg->option<ConfigOptionFloatOrPercent>(key);
+                if(w && w->value>0){
+                    if(!w->percent){width=w->value;source="preset";}
+                    break;
+                }
+            }
+        }
+        wxString label=wxString::Format("Allowance %.3f mm",percent?width*value/100.:value);
+        if(percent){
+            label+=wxString::Format(" at %.3f mm ",width);
+            label+=wxString::FromUTF8(source);
+            label+=" width. Each join uses its local width.";
+        }
+        m_hint->SetLabel(label);
+    }
     wxSpinCtrlDouble* m_accel;
     wxSpinCtrlDouble* m_speed;
 
@@ -353,6 +413,9 @@ private:
         updated.set_key_value("sc_floor",new ConfigOptionBool(m_floor->GetValue()));
         updated.set_key_value("sc_percent",new ConfigOptionFloat(m_percent->GetValue()));
         updated.set_key_value("sc_span",new ConfigOptionFloat(m_span->GetValue()));
+        double offset; bool relative;
+        if(!read_offset(offset,relative)){offset_hint();return;}
+        updated.set_key_value("sc_support_offset",new ConfigOptionFloatOrPercent(offset,relative));
         updated.set_key_value("sc_limit",new ConfigOptionFloat(m_limit->GetValue()));
         updated.set_key_value("sc_accel",new ConfigOptionFloat(m_accel->GetValue()));
         updated.set_key_value("sc_speed",new ConfigOptionFloat(m_speed->GetValue()));
@@ -405,6 +468,8 @@ private:
         }
         dc.DrawLine(x,y,348,74);
         dc.DrawText(wxString::Format("3D %.3f mm   |   Green target by segment, dashed dry travel",t.length),12,186);
+        if(actual)
+            dc.DrawText(wxString::Format("Local width %.3f mm   |   Allowed unsupported offset %.3f mm",t.width,t.allowance),12,207);
         if(!actual){
             auto* tab=wxGetApp().get_tab(Preset::TYPE_PRINT);
             if(!tab || !tab->get_config())return;

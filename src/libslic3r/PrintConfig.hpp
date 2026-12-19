@@ -1010,6 +1010,7 @@ PRINT_CONFIG_CLASS_DERIVED_DEFINE(
     ((ConfigOptionFloat, sc_percent))
     ((ConfigOptionFloat, sc_span))
     ((ConfigOptionFloat, sc_limit))
+    ((ConfigOptionFloatOrPercent, sc_support_offset))
     ((ConfigOptionFloat, sc_accel))
     ((ConfigOptionFloat, sc_speed))
     ((ConfigOptionFloat,              travel_short_distance_acceleration))
